@@ -1,0 +1,21 @@
+services:
+  melodic:
+    build: ./app
+    image: melodic:latest
+    container_name: melodic
+    restart: unless-stopped
+    # Bound to localhost only.
+    #  8090 = your app (password)
+    #  8091 = guest links (listen-only, no password login): the only port you'd expose publicly
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:8091:8091"
+    volumes:
+      - ./library:/music
+      - ./data:/data
+    environment:
+      - TZ=UTC
+      - GUEST_PORT=8091
+      # The address friends use to reach port 8091, e.g. https://your-machine.your-tailnet.ts.net:8443
+      - GUEST_BASE_URL=http://127.0.0.1:8091
+      # - MUSIC_PASSWORD=change-me   # optional; otherwise one is generated into data/initial-password.txt

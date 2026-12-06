@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Melodic · Sign in</title>
+  <meta name="theme-color" content="#0a0a0a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Melodic">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="login-page">
+    <form class="login-card" id="form">
+      <div class="brand"><span class="brand-mark"></span>Melodic</div>
+      <label class="field"><span>Password</span>
+        <input class="input" id="pw" type="password" autocomplete="current-password" autofocus required>
+      </label>
+      <button class="btn primary" type="submit">Sign in</button>
+      <div class="error" id="err"></div>
+    </form>
+  </div>
+  <script src="/login.js"></script>
+</body>
+</html>

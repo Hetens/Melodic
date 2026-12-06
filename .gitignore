@@ -1,0 +1,5 @@
+data/
+library/
+node_modules/
+*.log
+discord-bridge/config.json
