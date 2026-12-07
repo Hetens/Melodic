@@ -94,21 +94,36 @@
 
   // ============================================================ state
   const S = {
-    cats: [], tracks: new Map(), playlists: new Map(), settings: {},
+    tracks: new Map(), playlists: new Map(), settings: {},
     view: { type: 'all', arg: '' }, query: '', sort: store.get('sort', 'added'),
     queue: [], qi: -1, orig: null, shuffle: false, repeat: 'off',
     select: null, openTags: new Set(store.get('openTags', [])),
   };
   const currentId = () => S.queue[S.qi];
-  const catName = (id) => S.cats.find((c) => c.id === id)?.name || id;
-  const catColor = (id) => `var(--cat-${Math.max(0, S.cats.findIndex((c) => c.id === id)) % 6})`;
+  // Playlists double as categories: a song in no playlist is "Uncategorized".
+  const plsOf = (id) => [...S.playlists.values()].filter((p) => p.trackIds.includes(id)).sort((a, b) => a.name.localeCompare(b.name));
+  const inSomePlaylist = () => { const s = new Set(); for (const p of S.playlists.values()) for (const id of p.trackIds) s.add(id); return s; };
+  // Songs inherit the tags of every playlist they're in (computed, so leaving a playlist drops them again).
+  let INH = null;
+  const inheritedTags = (id) => {
+    if (!INH) {
+      INH = new Map();
+      for (const p of S.playlists.values()) for (const tid of p.trackIds) for (const tg of p.tags || []) {
+        const m = INH.get(tid) || INH.set(tid, new Map()).get(tid);
+        if (!m.has(tg)) m.set(tg, p.name);
+      }
+    }
+    return INH.get(id) || new Map(); // tag -> playlist it comes from
+  };
+  const tagsOf = (t) => { const inh = inheritedTags(t.id); return inh.size ? [...new Set([...t.tags, ...inh.keys()])] : t.tags; };
+  const plColor = (p) => `var(--cat-${p ? Math.max(0, [...S.playlists.keys()].indexOf(p.id)) % 6 : 0})`;
 
   async function loadLibrary() {
     const lib = await api('GET', '/api/library');
-    S.cats = lib.categories;
     S.tracks = new Map(lib.tracks.map((t) => [t.id, t]));
     S.playlists = new Map(lib.playlists.map((p) => [p.id, p]));
     S.settings = lib.settings;
+    INH = null;
   }
 
   const SORTS = {
@@ -140,7 +155,7 @@
       return n;
     };
     const mark = (tag, id) => { const parts = tag.split('/'); for (let i = 1; i <= parts.length; i++) node(parts.slice(0, i).join('/')).ids.add(id); };
-    for (const t of S.tracks.values()) for (const tag of t.tags) mark(tag, t.id);
+    for (const t of S.tracks.values()) for (const tag of tagsOf(t)) mark(tag, t.id);
     for (const p of S.playlists.values()) for (const tag of p.tags || []) mark(tag, 'p:' + p.id);
     return root;
   }
@@ -156,13 +171,14 @@
     return out;
   }
   function matchTrack(t, pq) {
-    if (pq.tags.length && !pq.tags.every((tg) => tagHit(t.tags, tg))) return false;
+    if (pq.tags.length && !pq.tags.every((tg) => tagHit(tagsOf(t), tg))) return false;
     if (pq.cats.length) {
-      const c = (t.category + ' ' + catName(t.category).toLowerCase().replace(/\s+/g, '-'));
+      const pls = plsOf(t.id);
+      const c = (pls.length ? pls.map((p) => p.name.toLowerCase().replace(/\s+/g, '-')).join(' ') : 'uncategorized');
       if (!pq.cats.some((x) => c.includes(x))) return false;
     }
     if (pq.words.length) {
-      const hay = `${t.title} ${t.artist} ${t.album} ${t.tags.map((x) => '#' + x).join(' ')}`.toLowerCase();
+      const hay = `${t.title} ${t.artist} ${t.album} ${tagsOf(t).map((x) => '#' + x).join(' ')}`.toLowerCase();
       if (!pq.words.every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -217,8 +233,9 @@
   const confirmModal = (title, text, okText, fn) =>
     modal(title, h('p', { style: { color: 'var(--text-2)', margin: 0 } }, text), [{ text: 'Cancel' }, { text: okText, primary: true, action: fn }]);
 
-  function catSelect(value) {
-    return h('select', { class: 'input', value }, S.cats.map((c) => h('option', { value: c.id }, c.name)));
+  function playlistSelect(value) {
+    return h('select', { class: 'input', value: S.playlists.has(value) ? value : '' }, h('option', { value: '' }, 'None (Uncategorized)'),
+      [...S.playlists.values()].sort((a, b) => a.name.localeCompare(b.name)).map((p) => h('option', { value: p.id }, p.name)));
   }
 
   // Obsidian-style tag input: type, Enter/space/comma to add, nested with "/"
@@ -277,45 +294,40 @@
     d.append(img);
     return d;
   }
-  const chip = (tag) => h('span', { class: 'chip', onclick: (e) => { e.stopPropagation(); clearSearch(); go('#/tag/' + encodeURIComponent(tag)); } }, '#' + tag);
+  const chip = (tag, from) => h('span', { class: 'chip' + (from ? ' inherited' : ''), title: from ? `From playlist ${from}` : null, onclick: (e) => { e.stopPropagation(); clearSearch(); go('#/tag/' + encodeURIComponent(tag)); } }, '#' + tag);
 
   // ============================================================ actions
   async function patchTrack(t, body) {
     const updated = await api('PATCH', `/api/tracks/${t.id}`, body);
     S.tracks.set(t.id, updated);
-    return updated;
+    if (body.tags) await loadLibrary(); // the server may have merged tags across the library
+    return S.tracks.get(t.id) || updated;
   }
   async function patchPlaylist(p, body) {
     const updated = await api('PATCH', `/api/playlists/${p.id}`, body);
-    S.playlists.set(p.id, updated);
-    return updated;
+    S.playlists.set(p.id, updated); INH = null;
+    if (body.tags) await loadLibrary();
+    return S.playlists.get(p.id) || updated;
   }
-  function categoryMenu(e, ids) {
-    const list = [].concat(ids);
-    const cur = list.length === 1 ? S.tracks.get(list[0])?.category : null;
-    openMenu(e, [{ label: 'Move to category' }, ...S.cats.map((c) => ({
-      text: c.name, dot: catColor(c.id), checked: c.id === cur,
-      action: async () => {
-        try {
-          await api('POST', '/api/tracks/bulk', { ids: list, category: c.id });
-          list.forEach((id) => { const t = S.tracks.get(id); if (t) t.category = c.id; });
-          toast(list.length > 1 ? `${list.length} songs → ${c.name}` : `Moved to ${c.name}`);
-          render();
-        } catch (err) { toast(err.message, true); }
-      },
-    }))]);
-  }
+  // Tick a playlist to add the song(s), tick again to take them out (with several songs: ticked = all of them in it).
   function addToPlaylistMenu(e, ids) {
     const list = [].concat(ids);
-    const pls = [...S.playlists.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-    openMenu(e, [{ label: 'Add to playlist' }, { text: 'New playlist…', icon: 'plus', action: () => newPlaylist(list) },
+    const pls = [...S.playlists.values()].sort((a, b) => a.name.localeCompare(b.name));
+    openMenu(e, [{ label: 'Playlists' }, { text: 'New playlist…', icon: 'plus', action: () => newPlaylist(list) },
       pls.length ? '-' : null,
-      ...pls.map((p) => ({
-        text: p.name, icon: 'list',
-        action: async () => {
-          try { await patchPlaylist(p, { addTrackIds: list }); toast(`Added to ${p.name}`); renderSidebar(); } catch (err) { toast(err.message, true); }
-        },
-      }))]);
+      ...pls.map((p) => {
+        const all = list.every((id) => p.trackIds.includes(id));
+        return {
+          text: p.name, dot: plColor(p), checked: all,
+          action: async () => {
+            try {
+              await patchPlaylist(p, all ? { removeTrackIds: list } : { addTrackIds: list });
+              const n = list.length > 1 ? plural(list.length, 'song') + ' ' : '';
+              toast(all ? `Removed ${n}from ${p.name}` : `Added ${n}to ${p.name}`); render();
+            } catch (err) { toast(err.message, true); }
+          },
+        };
+      })]);
   }
   function newPlaylist(trackIds = []) {
     const name = h('input', { class: 'input', placeholder: 'Late night drives' });
@@ -337,15 +349,27 @@
     const title = h('input', { class: 'input', value: t.title });
     const artist = h('input', { class: 'input', value: t.artist });
     const album = h('input', { class: 'input', value: t.album || '' });
-    const cat = catSelect(t.category);
     const tags = tagInput(t.tags);
-    modal('Edit song', h('div', null, field('Title', title), field('Artist', artist), field('Album', album),
-      field('Category', cat), field('Tags', tags),
+    // playlists are the categories: tick the ones this song belongs to (none = Uncategorized)
+    const pls = [...S.playlists.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const boxes = pls.map((p) => [p, h('input', { type: 'checkbox', checked: p.trackIds.includes(t.id) })]);
+    const plField = h('div', { class: 'field' }, h('span', null, 'Playlists'),
+      pls.length ? h('div', { class: 'pl-checks' }, boxes.map(([p, box]) => h('label', { class: 'check' }, box,
+        h('span', { class: 'dot', style: { background: plColor(p) } }), p.name)))
+        : h('div', { class: 'sub' }, 'No playlists yet'));
+    album.placeholder = 'Album name (text only)';
+    modal('Edit song', h('div', null, field('Title', title), field('Artist', artist),
+      plField, field('Tags', tags), field('Album', album),
       h('div', { class: 'sub', style: { fontSize: '12px' } }, t.path)), [
       { text: 'Cancel' },
       {
         text: 'Save', primary: true, action: async () => {
-          await patchTrack(t, { title: title.value, artist: artist.value, album: album.value, category: cat.value, tags: tags.getTags() });
+          await patchTrack(t, { title: title.value, artist: artist.value, album: album.value, tags: tags.getTags() });
+          for (const [p, box] of boxes) {
+            const has = p.trackIds.includes(t.id);
+            if (box.checked && !has) await patchPlaylist(p, { addTrackIds: [t.id] });
+            else if (!box.checked && has) await patchPlaylist(p, { removeTrackIds: [t.id] });
+          }
           render(); toast('Saved');
         },
       },
@@ -372,9 +396,8 @@
     openMenu(e, [
       { text: 'Play next', icon: 'next', action: () => enqueue([t.id], true) },
       { text: 'Add to queue', icon: 'queue', action: () => enqueue([t.id], false) },
-      { text: 'Add to playlist…', icon: 'list', action: () => addToPlaylistMenu(e, [t.id]) },
+      { text: 'Playlists…', icon: 'list', action: () => addToPlaylistMenu(e, [t.id]) },
       { text: 'Edit details & tags…', icon: 'edit', action: () => editTrack(t) },
-      { text: 'Move to category…', icon: 'folder', action: () => categoryMenu(e, [t.id]) },
       pl ? '-' : null,
       pl && i > 0 ? { text: 'Move up', icon: 'up', action: () => movePl(pl, i, i - 1) } : null,
       pl && i < pl.trackIds.length - 1 ? { text: 'Move down', icon: 'down', action: () => movePl(pl, i, i + 1) } : null,
@@ -405,8 +428,9 @@
 
   function renderSidebar() {
     const v = S.view;
-    const counts = {};
-    for (const t of S.tracks.values()) counts[t.category] = (counts[t.category] || 0) + 1;
+    const inPl = inSomePlaylist();
+    let uncat = 0;
+    for (const id of S.tracks.keys()) if (!inPl.has(id)) uncat++;
     const nav = (hash, lead, label, count, active) => h('button', {
       class: 'nav-item' + (active ? ' active' : ''), onclick: () => { clearSearch(); go(hash); closeNav(); },
     }, typeof lead === 'string' ? h('span', { html: lead, style: { display: 'contents' } }) : lead, h('span', { class: 'label' }, label),
@@ -438,16 +462,14 @@
     $('#sidebar').replaceChildren(...[
       h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }), 'Melodic'),
       nav('#/all', icon('music'), 'All songs', S.tracks.size, noQuery && v.type === 'all'),
+      nav('#/uncat', icon('folder'), 'Uncategorized', uncat, noQuery && v.type === 'uncat'),
       nav('#/queue', icon('queue'), 'Up next', null, noQuery && v.type === 'queue'),
       nav('#/graph', icon('graph'), 'Graph', null, noQuery && v.type === 'graph'),
       nav('#/wrapped', icon('spark'), 'Wrapped', null, noQuery && v.type === 'wrapped'),
       nav('#/add', icon('plus'), 'Add songs', null, noQuery && v.type === 'add'),
-      section('Categories', () => newCategory(), 'New category'),
-      S.cats.map((c) => nav('#/cat/' + c.id, h('span', { class: 'dot', style: { background: catColor(c.id) } }), c.name, counts[c.id] || 0,
-        noQuery && v.type === 'cat' && v.arg === c.id)),
       section('Playlists', () => newPlaylist(), 'New playlist'),
       [...S.playlists.values()].sort((a, b) => a.name.localeCompare(b.name)).map((p) =>
-        nav('#/pl/' + p.id, icon('list'), p.name, p.trackIds.length, noQuery && v.type === 'pl' && v.arg === p.id)),
+        nav('#/pl/' + p.id, h('span', { class: 'dot', style: { background: plColor(p) } }), p.name, p.trackIds.length, noQuery && v.type === 'pl' && v.arg === p.id)),
       S.playlists.size ? null : h('div', { class: 'nav-item', style: { color: 'var(--text-3)', fontSize: '13px' } }, 'No playlists yet'),
       section('Tags'),
       topTags.length ? h('div', { class: 'tag-tree' }, topTags.map(tagNode))
@@ -456,16 +478,6 @@
       nav('#/settings', icon('settings'), 'Settings', null, noQuery && v.type === 'settings'),
     ].flat(Infinity).filter(Boolean));
   }
-  function newCategory() {
-    const name = h('input', { class: 'input', placeholder: 'e.g. Workout' });
-    modal('New category', field('Name', name), [{ text: 'Cancel' }, {
-      text: 'Create', primary: true, action: async () => {
-        const c = await api('POST', '/api/categories', { name: name.value });
-        S.cats.push(c); go('#/cat/' + c.id); render();
-      },
-    }]);
-  }
-
   // ============================================================ views
   const content = $('#content');
   const mainEl = $('#main');
@@ -529,8 +541,13 @@
       canDrag ? h('span', { class: 'handle', html: icon('grip') }) : h('span', { class: 'idx' }, i + 1),
       coverEl(t),
       h('div', { class: 't-main' }, h('div', { class: 't-title' }, t.title), h('div', { class: 't-artist' }, t.artist || 'Unknown artist')),
-      h('div', { class: 't-tags' }, t.tags.map(chip)),
-      h('button', { class: 'pill', onclick: (e) => categoryMenu(e, [id]) }, h('span', { class: 'dot', style: { background: catColor(t.category) } }), catName(t.category)),
+      h('div', { class: 't-tags' }, t.tags.map((x) => chip(x)),
+        [...inheritedTags(id)].filter(([x]) => !t.tags.includes(x)).map(([x, from]) => chip(x, from))),
+      (() => {
+        const pls = plsOf(id);
+        return h('button', { class: 'pill', title: pls.map((p) => p.name).join(', ') || 'Not in any playlist', onclick: (e) => addToPlaylistMenu(e, [id]) },
+          h('span', { class: 'dot', style: { background: plColor(pls[0]) } }), pls.length ? pls[0].name + (pls.length > 1 ? ` +${pls.length - 1}` : '') : 'Uncategorized');
+      })(),
       h('span', { class: 'dur' }, fmt(t.duration)),
       h('button', { class: 'more', html: icon('more'), 'aria-label': 'More', onclick: (e) => trackMenu(e, t, { ...ctx, queueIndex: ctx.queueIndex != null ? ctx.queueIndex + i : null, removeShared: ctx.shared?.remove ? () => ctx.shared.remove(i) : null }) }));
       if (canDrag) {
@@ -544,7 +561,7 @@
     return wrap;
   }
 
-  // ---- selection mode (bulk tag / categorize / add to playlist)
+  // ---- selection mode (bulk tag / add to playlist)
   let selectIds = [];
   function toggleSelectMode(ids) {
     S.select = S.select ? null : new Set();
@@ -564,7 +581,6 @@
       h('button', { class: 'btn', onclick: () => { selectIds.forEach((id) => S.select.add(id)); renderView(); } }, 'All'),
       h('button', { class: 'btn', onclick: () => { S.select.clear(); renderView(); } }, 'None'),
       h('button', { class: 'btn', onclick: () => n() && bulkTags() }, '#', ' Tags…'),
-      h('button', { class: 'btn', onclick: (e) => n() && categoryMenu(e, [...S.select]) }, 'Category…'),
       h('button', { class: 'btn', onclick: (e) => n() && addToPlaylistMenu(e, [...S.select]) }, 'Playlist…'),
       h('button', { class: 'btn primary', onclick: () => { S.select = null; renderView(); } }, 'Done'));
     return bar;
@@ -578,10 +594,7 @@
         text: 'Apply', primary: true, action: async () => {
           const addTags = add.getTags(), removeTags = remove.getTags();
           await api('POST', '/api/tracks/bulk', { ids: [...S.select], addTags, removeTags });
-          for (const id of S.select) {
-            const t = S.tracks.get(id);
-            t.tags = [...new Set([...t.tags.filter((x) => !removeTags.includes(x)), ...addTags])];
-          }
+          await loadLibrary();
           render(); toast('Tags updated');
         },
       },
@@ -606,22 +619,16 @@
         emptyTitle: 'Your library is empty', emptyText: 'Add songs: upload audio files, or copy them into the library folder.',
       });
     },
-    cat(id) {
-      const c = S.cats.find((x) => x.id === id);
-      if (!c) return notFound();
-      const more = h('button', {
-        class: 'btn icon', html: icon('more'), 'aria-label': 'Category options',
-        onclick: (e) => openMenu(e, [
-          { text: 'Rename…', icon: 'edit', action: () => renameCategory(c) },
-          c.id !== 'uncategorized' ? { text: 'Delete category…', icon: 'trash', danger: true, action: () => deleteCategory(c) } : null,
-        ]),
-      });
+    uncat() {
+      const inPl = inSomePlaylist();
       return viewTracks({
-        eyebrow: 'Category', title: c.name, art: artBox('folder'),
-        tracks: [...S.tracks.values()].filter((t) => t.category === id), extraActions: [more],
-        emptyTitle: 'No songs in this category', emptyText: 'Use the category pill on any song to move it here.',
+        eyebrow: 'Library', title: 'Uncategorized', art: artBox('folder'),
+        tracks: [...S.tracks.values()].filter((t) => !inPl.has(t.id)),
+        emptyTitle: 'Everything is in a playlist', emptyText: 'Songs that aren’t in any playlist show up here.',
       });
     },
+    // old category links
+    cat() { go('#/uncat'); return []; },
     pl(id) {
       const p = S.playlists.get(id);
       if (!p) return notFound();
@@ -652,7 +659,7 @@
       ];
     },
     tag(tag) {
-      const tracks = [...S.tracks.values()].filter((t) => tagHit(t.tags, tag));
+      const tracks = [...S.tracks.values()].filter((t) => tagHit(tagsOf(t), tag));
       const pls = [...S.playlists.values()].filter((p) => tagHit(p.tags || [], tag));
       const children = allTagNames().filter((t) => t.startsWith(tag + '/') && !t.slice(tag.length + 1).includes('/'));
       const more = h('button', {
@@ -693,7 +700,7 @@
     wrapped() {
       const root = h('div', { class: 'wrapped' });
       window.MusicWrapped.render(root, {
-        h, icon, api, store, header, artBox, cover: coverEl, tracks: S.tracks, flush: () => listen.flush(),
+        h, icon, api, store, header, artBox, cover: coverEl, tracks: new Map([...S.tracks].map(([id, t]) => [id, { ...t, tags: tagsOf(t) }])), flush: () => listen.flush(),
         play: (ids, i) => { if (ids.length) playList(ids, i); },
       });
       return root;
@@ -718,23 +725,10 @@
     return viewTracks({
       eyebrow: 'Search', title: S.query, art: artBox('search'), tracks,
       before: pls.length ? [h('div', { class: 'section-title' }, 'Playlists'), playlistCards(pls), h('div', { class: 'section-title' }, 'Songs')] : null,
-      emptyTitle: 'No matches', emptyText: 'Try fewer words, a #tag, or cat:on-repeat.',
+      emptyTitle: 'No matches', emptyText: 'Try fewer words, a #tag, or in:on-repeat.',
     });
   }
 
-  function renameCategory(c) {
-    const name = h('input', { class: 'input', value: c.name });
-    modal('Rename category', field('Name', name), [{ text: 'Cancel' }, {
-      text: 'Save', primary: true, action: async () => { const u = await api('PATCH', `/api/categories/${c.id}`, { name: name.value }); c.name = u.name; render(); },
-    }]);
-  }
-  function deleteCategory(c) {
-    confirmModal('Delete category?', `Songs in “${c.name}” will move to Uncategorized.`, 'Delete', async () => {
-      await api('DELETE', `/api/categories/${c.id}`);
-      for (const t of S.tracks.values()) if (t.category === c.id) t.category = 'uncategorized';
-      S.cats = S.cats.filter((x) => x !== c); go('#/cat/uncategorized'); render();
-    });
-  }
   function renameTag(tag) {
     const to = h('input', { class: 'input', value: tag, autocapitalize: 'off' });
     modal('Rename tag', h('div', null, field('New name (nested tags move too)', to)), [{ text: 'Cancel' }, {
@@ -755,11 +749,11 @@
   // ---- graph
   let graphHandle = null;
   function graphView() {
-    const opts = Object.assign({ tracks: true, tags: true, playlists: true, cats: false, orphans: true }, store.get('graphOpts', {}));
+    const opts = Object.assign({ tracks: true, tags: true, playlists: true, orphans: true }, store.get('graphOpts', {}));
     const wrap = h('div', { class: 'graph-wrap' });
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
-    const catColors = Object.fromEntries(S.cats.map((c, i) => [c.id, v(`--cat-${i % 6}`)]));
+    const plColors = Object.fromEntries([...S.playlists.keys()].map((id, i) => [id, v(`--cat-${i % 6}`)]));
     const build = () => {
       graphHandle?.destroy();
       const nodes = [], links = [], seen = new Set();
@@ -771,7 +765,6 @@
           if (parts.length > 1) links.push({ source: 't:' + full, target: 't:' + parts.slice(0, -1).join('/'), kind: 'parent' });
         }
       }
-      if (opts.cats) for (const c of S.cats) add({ id: 'c:' + c.id, type: 'cat', label: c.name, ref: c.id, color: catColors[c.id] });
       if (opts.playlists) {
         for (const p of S.playlists.values()) {
           add({ id: 'p:' + p.id, type: 'playlist', label: p.name, sub: plural(p.trackIds.length, 'song'), ref: p.id });
@@ -785,9 +778,8 @@
           const ls = [];
           if (opts.tags) for (const tg of t.tags) ls.push({ source: 's:' + t.id, target: 't:' + tg, kind: 'tag' });
           if (opts.playlists) for (const pid of inPl.get(t.id) || []) ls.push({ source: 's:' + t.id, target: 'p:' + pid, kind: 'playlist' });
-          if (opts.cats) ls.push({ source: 's:' + t.id, target: 'c:' + t.category, kind: 'cat' });
           if (!ls.length && !opts.orphans) continue;
-          add({ id: 's:' + t.id, type: 'track', label: t.title, sub: t.artist, ref: t.id, color: catColors[t.category] });
+          add({ id: 's:' + t.id, type: 'track', label: t.title, sub: t.artist, ref: t.id, color: plColors[inPl.get(t.id)?.[0]] || v('--cat-0') });
           links.push(...ls);
         }
       }
@@ -798,7 +790,6 @@
           if (n.type === 'track') { const ids = sorted([...S.tracks.values()]).map((t) => t.id); playList(ids, ids.indexOf(n.ref)); }
           else if (n.type === 'tag') go('#/tag/' + encodeURIComponent(n.ref));
           else if (n.type === 'playlist') go('#/pl/' + n.ref);
-          else if (n.type === 'cat') go('#/cat/' + n.ref);
         },
       });
     };
@@ -806,12 +797,11 @@
       type: 'checkbox', checked: !!opts[key], onchange: (e) => { opts[key] = e.target.checked; store.set('graphOpts', opts); build(); },
     }), label);
     const ui = h('div', { class: 'graph-ui' },
-      toggle('tracks', 'Songs'), toggle('tags', 'Tags'), toggle('playlists', 'Playlists'), toggle('cats', 'Categories'), toggle('orphans', 'Untagged songs'),
+      toggle('tracks', 'Songs'), toggle('tags', 'Tags'), toggle('playlists', 'Playlists'), toggle('orphans', 'Untagged songs'),
       h('div', { class: 'legend' },
         h('span', null, h('i', { class: 'shape song' }), 'Song'),
         h('span', null, h('i', { class: 'shape tag' }), 'Tag'),
-        h('span', null, h('i', { class: 'shape playlist' }), 'Playlist'),
-        opts.cats ? h('span', null, h('i', { class: 'shape cat' }), 'Category') : null));
+        h('span', null, h('i', { class: 'shape playlist' }), 'Playlist')));
     wrap.append(ui);
     setTimeout(build, 0); // after the wrap is in the DOM so it has a size
     return wrap;
@@ -820,7 +810,7 @@
   // ---- add songs: upload audio files, or copy them into the library folder on the computer
   function addView() {
     const fileInput = h('input', { type: 'file', multiple: true, accept: 'audio/*,.mp3,.m4a,.flac,.wav,.ogg,.opus', class: 'hidden' });
-    const upCat = catSelect('uncategorized');
+    const upCat = playlistSelect('');
     const upStatus = h('div', { class: 'sub', style: { marginTop: '8px' } });
     const upload = async (files) => {
       files = [...files];
@@ -830,7 +820,7 @@
         try {
           const r = await fetch('/api/upload', {
             method: 'POST', body: f,
-            headers: { 'X-Requested-With': 'music', 'X-Filename': encodeURIComponent(f.name), 'X-Category': upCat.value, 'Content-Type': 'application/octet-stream' },
+            headers: { 'X-Requested-With': 'music', 'X-Filename': encodeURIComponent(f.name), 'X-Playlist': upCat.value, 'Content-Type': 'application/octet-stream' },
           });
           if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
           ok++;
@@ -850,7 +840,7 @@
       header({ eyebrow: 'Your music', title: 'Add songs', art: artBox('plus'), sub: 'Upload audio files from this device, or copy them into the library folder on the computer.' }),
       h('div', { class: 'panel' }, h('h3', null, 'Upload files'),
         h('p', null, 'Files go to library/Uploads on the computer. You can also copy files straight into the library folder; they show up within 10 minutes or after a rescan.'),
-        h('div', { class: 'row', style: { marginBottom: '10px' } }, field('Category for uploads', upCat)), drop, upStatus,
+        h('div', { class: 'row', style: { marginBottom: '10px' } }, field('Add uploads to playlist', upCat)), drop, upStatus,
         h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: async (e) => { e.target.disabled = true; try { const r = await api('POST', '/api/rescan'); await loadLibrary(); render(); toast(`Scan done: +${r.added} −${r.removed}`); } finally { e.target.disabled = false; } } }, 'Rescan library folder'))),
     ];
   }
@@ -950,19 +940,10 @@
       catch (err) { toast(err.message, true); }
     };
 
-    const catRows = h('div', null, S.cats.map((c) => {
-      const inp = h('input', { class: 'input', value: c.name });
-      return h('div', { class: 'cat-row' }, h('span', { class: 'dot', style: { background: catColor(c.id) } }), inp,
-        h('button', { class: 'btn', onclick: async () => { try { const u = await api('PATCH', `/api/categories/${c.id}`, { name: inp.value }); c.name = u.name; render(); toast('Renamed'); } catch (err) { toast(err.message, true); } } }, 'Save'),
-        c.id !== 'uncategorized' ? h('button', { class: 'btn icon danger', html: icon('trash'), 'aria-label': 'Delete', onclick: () => deleteCategory(c) }) : null);
-    }));
-
     return [
       header({ eyebrow: 'Server', title: 'Settings', art: artBox('settings') }),
       h('div', { class: 'panel' }, h('h3', null, 'Status'), status),
       guestPanel(),
-      h('div', { class: 'panel' }, h('h3', null, 'Categories'), catRows,
-        h('button', { class: 'btn', onclick: newCategory }, h('span', { html: icon('plus'), style: { display: 'contents' } }), 'Add category')),
       h('div', { class: 'panel' }, h('h3', null, 'Password'),
         field('Current password', cur), h('div', { class: 'row' }, field('New password', nw), field('Repeat new password', nw2)),
         h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: changePw }, 'Change password'),
@@ -981,7 +962,7 @@
     else out = (VIEWS[v.type] || VIEWS.all)(v.arg);
     content.replaceChildren(...[].concat(out).flat(Infinity).filter(Boolean));
   }
-  function render() { renderSidebar(); renderView(); renderPlayerMeta(); }
+  function render() { INH = null; renderSidebar(); renderView(); renderPlayerMeta(); }
 
   // ============================================================ player
   const audio = new Audio();
@@ -1054,7 +1035,7 @@
   function viewName() {
     const v = S.view;
     if (S.query) return `Search “${S.query}”`;
-    if (v.type === 'cat') return catName(v.arg);
+    if (v.type === 'uncat') return 'Uncategorized';
     if (v.type === 'pl') return S.playlists.get(v.arg)?.name || 'Playlist';
     if (v.type === 'tag') return '#' + v.arg;
     if (v.type === 'queue') return S.ctx || 'Your queue';
@@ -1237,7 +1218,7 @@
     if (!('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: t.title, artist: t.artist || '', album: t.album || catName(t.category),
+        title: t.title, artist: t.artist || '', album: t.album || '',
         artwork: noCover.has(t.id) ? [] : [{ src: `${location.origin}/api/tracks/${t.id}/cover`, sizes: '600x600', type: 'image/jpeg' }],
       });
     } catch {}

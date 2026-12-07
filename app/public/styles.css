@@ -285,8 +285,6 @@ input[type="checkbox"] { accent-color: var(--text); }
 .bar > i { display: block; height: 100%; background: var(--text); transition: width .3s; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 13px; }
 .kv dt { color: var(--text-3); } .kv dd { margin: 0; }
-.cat-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-.cat-row .input { flex: 1; }
 .drop { border: 1px dashed var(--line-2); border-radius: var(--r); padding: 22px; text-align: center; color: var(--text-2); }
 .drop.over { border-color: var(--text); color: var(--text); background: var(--bg-3); }
 
@@ -304,7 +302,6 @@ input[type="checkbox"] { accent-color: var(--text); }
 .shape.song { border-radius: 50%; background: var(--text-2); }
 .shape.tag { border-radius: 50%; border: 1.5px solid var(--text); background: var(--bg); }
 .shape.playlist { background: var(--text); border-radius: 1px; }
-.shape.cat { background: var(--text); transform: rotate(45deg) scale(.85); }
 .graph-tip { position: absolute; pointer-events: none; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r); padding: 6px 10px; font-size: 12px; z-index: 4; max-width: 260px; }
 
 /* ---------------- login */
@@ -560,3 +557,5 @@ button.wr-row:disabled { cursor: default; opacity: .6; }
 
 /* ---------------- "Music was updated" */
 .update-bar { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 70; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--bg-2); box-shadow: 0 8px 24px rgba(0,0,0,.35); font-size: 13.5px; max-width: calc(100vw - 32px); }
+.pl-checks { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 4px 0; }
+.chip.inherited { background: transparent; box-shadow: inset 0 0 0 1px var(--tag-bg); color: var(--text-3); }

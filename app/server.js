@@ -1,5 +1,5 @@
 'use strict';
-// Self-hosted music server: library, categories, playlists, Obsidian-style tags,
+// Self-hosted music server: library, playlists, Obsidian-style tags,
 // range streaming, uploads from your own files, guest links, and a now-playing feed for Discord.
 // Zero npm dependencies — Node >= 22 built-ins only.
 
@@ -56,16 +56,51 @@ function saveJson(file, obj) {
 }
 function flushAll() { for (const [file, { obj }] of pendingWrites) writeNow(file, obj); }
 
-const DEFAULT_CATEGORIES = [
-  { id: 'uncategorized', name: 'Uncategorized' },
-  { id: 'on-repeat', name: 'On Repeat' },
-  { id: 'on-the-fence', name: 'On the Fence' },
-];
 const db = loadJson('db.json', null) || {
-  version: 1, categories: DEFAULT_CATEGORIES, tracks: {}, playlists: {}, settings: {},
+  version: 2, tracks: {}, playlists: {}, settings: {},
 };
-const saveDb = () => saveJson('db.json', db);
+// Tag auto-merge: a plain tag (#metal) joins the one sub-tag that ends in the same name (#genre/metal), so a
+// genre only lives in one place in the tree. Skipped when the name is ambiguous (two sub-tags end in it) and for
+// the automatic #guest/<name> tags. Runs on every save, so it also catches tags added later.
+function mergeLooseTags() {
+  const objs = [...Object.values(db.tracks), ...Object.values(db.playlists)];
+  const all = new Set();
+  for (const o of objs) for (const t of o.tags || []) all.add(t);
+  const byLeaf = new Map();
+  for (const t of all) {
+    if (!t.includes('/') || t.startsWith('guest/')) continue;
+    const leaf = t.slice(t.lastIndexOf('/') + 1);
+    (byLeaf.get(leaf) || byLeaf.set(leaf, []).get(leaf)).push(t);
+  }
+  const map = new Map();
+  for (const t of all) if (!t.includes('/') && byLeaf.get(t)?.length === 1) map.set(t, byLeaf.get(t)[0]);
+  if (!map.size) return;
+  const fix = (list) => [...new Set(list.map((x) => map.get(x) || x))];
+  for (const o of objs) if (o.tags?.some((x) => map.has(x))) o.tags = fix(o.tags);
+  for (const l of Object.values(db.guest?.links || {})) for (const [id, list] of Object.entries(l.tagsAdded || {})) l.tagsAdded[id] = fix(list);
+}
+const saveDb = () => { mergeLooseTags(); saveJson('db.json', db); };
 db.guest ||= { links: {}, sessions: {} };
+// Categories were merged into playlists: each old category becomes a playlist (or joins the playlist of the same
+// name) holding its songs. "Uncategorized" is now simply every song that isn't in any playlist.
+if (db.categories) {
+  for (const c of db.categories) {
+    if (c.id === 'uncategorized') continue;
+    const ids = Object.values(db.tracks).filter((t) => t.category === c.id).map((t) => t.id);
+    let pl = Object.values(db.playlists).find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+    if (!pl) {
+      pl = { id: crypto.randomBytes(6).toString('hex'), name: c.name, tags: [], description: '', trackIds: [], createdAt: Date.now(), updatedAt: Date.now() };
+      db.playlists[pl.id] = pl;
+    }
+    for (const id of ids) if (!pl.trackIds.includes(id)) pl.trackIds.push(id);
+  }
+  delete db.categories;
+  db.version = 2;
+  console.log('[db] migrated categories into playlists');
+  saveDb();
+}
+for (const t of Object.values(db.tracks)) delete t.category;
+saveDb();
 // game mode was removed: drop what it stored (written back with the next save)
 delete db.game;
 for (const l of Object.values(db.guest.links)) delete l.game;
@@ -311,7 +346,7 @@ async function indexFile(abs, overrides = null) {
     if (!t) {
       t = db.tracks[id] = {
         id, path: rel, title: meta.title || titleFromFilename(rel), artist: meta.artist || '', album: meta.album || '',
-        duration: meta.duration || 0, category: 'uncategorized', tags: [], addedAt: Date.now(), plays: 0, lastPlayed: 0,
+        duration: meta.duration || 0, tags: [], addedAt: Date.now(), plays: 0, lastPlayed: 0,
       };
     } else {
       t.duration = meta.duration || t.duration;
@@ -322,7 +357,8 @@ async function indexFile(abs, overrides = null) {
   }
   if (overrides) {
     for (const k of ['title', 'artist', 'album']) if (overrides[k]) t[k] = overrides[k];
-    if (overrides.category && db.categories.some((c) => c.id === overrides.category)) t.category = overrides.category;
+    const pl = overrides.playlistId && db.playlists[overrides.playlistId];
+    if (pl && !pl.trackIds.includes(t.id)) { pl.trackIds.push(t.id); pl.updatedAt = Date.now(); }
     if (overrides.tags) t.tags = normalizeTags([...t.tags, ...overrides.tags]);
     if (overrides.source) t.source = overrides.source;
   }
@@ -368,7 +404,7 @@ function presence() {
   return {
     playing: true, trackId: t.id, title: t.title, artist: t.artist, album: t.album, duration: t.duration,
     startedAt: Math.round(start), endsAt: t.duration ? Math.round(start + t.duration * 1000) : null,
-    image: t.source?.thumbnail || null, category: db.categories.find((c) => c.id === t.category)?.name || '',
+    image: t.source?.thumbnail || null, playlists: Object.values(db.playlists).filter((pl) => pl.trackIds.includes(t.id)).map((pl) => pl.name),
   };
 }
 
@@ -447,7 +483,6 @@ function sendCachedFile(req, res, file, type, cache, transform) {
 // ---------------------------------------------------------------- API
 function libraryPayload() {
   return {
-    categories: db.categories,
     tracks: Object.values(db.tracks).map(({ size, mtime, viewsTried, ...t }) => t),
     playlists: Object.values(db.playlists),
     settings: db.settings,
@@ -463,7 +498,9 @@ function getTrack(id) { const t = db.tracks[id]; if (!t) throw new HttpError(404
 // legacy: the older play counter from before minutes were tracked, counted as full listens of each song.
 const stats = loadJson('stats.json', null) || { v: 1, since: Date.now(), days: {}, meta: {}, batches: [] };
 const saveStats = () => saveJson('stats.json', stats);
-const statMeta = (t) => { stats.meta[t.id] = { title: t.title, artist: t.artist || '', duration: Math.round(t.duration || 0), tags: t.tags || [] }; };
+// a song's own tags plus the tags of every playlist it's in
+const tagsOf = (t) => [...new Set([...(t.tags || []), ...Object.values(db.playlists).filter((p) => p.trackIds.includes(t.id)).flatMap((p) => p.tags || [])])];
+const statMeta = (t) => { stats.meta[t.id] = { title: t.title, artist: t.artist || '', duration: Math.round(t.duration || 0), tags: tagsOf(t) }; };
 if (!stats.legacy) {
   const tracks = {};
   for (const t of Object.values(db.tracks)) if (t.plays) { tracks[t.id] = { p: t.plays, s: Math.round(t.plays * (t.duration || 0)) }; statMeta(t); }
@@ -545,10 +582,6 @@ async function api(req, res, url, session) {
     if (m === 'PATCH') {
       const b = await readBody(req);
       for (const k of ['title', 'artist', 'album']) if (typeof b[k] === 'string') t[k] = str(b[k]);
-      if (typeof b.category === 'string') {
-        if (!db.categories.some((c) => c.id === b.category)) throw new HttpError(400, 'Unknown category');
-        t.category = b.category;
-      }
       if (Array.isArray(b.tags)) t.tags = normalizeTags(b.tags);
       saveDb();
       return send(res, 200, t);
@@ -569,10 +602,8 @@ async function api(req, res, url, session) {
     const ids = Array.isArray(b.ids) ? b.ids.filter((id) => db.tracks[id]) : [];
     const addTags = normalizeTags(b.addTags || []);
     const removeTags = new Set(normalizeTags(b.removeTags || []));
-    if (b.category && !db.categories.some((c) => c.id === b.category)) throw new HttpError(400, 'Unknown category');
     for (const id of ids) {
       const t = db.tracks[id];
-      if (b.category) t.category = b.category;
       t.tags = normalizeTags([...t.tags.filter((x) => !removeTags.has(x)), ...addTags]);
     }
     saveDb();
@@ -597,8 +628,8 @@ async function api(req, res, url, session) {
       ws.on('finish', resolve); ws.on('error', reject); req.on('error', reject);
     }).catch((e) => { try { fs.unlinkSync(tmp); } catch {} throw e; });
     await fsp.rename(tmp, dest);
-    const category = String(req.headers['x-category'] || '');
-    const t = await indexFile(dest, { category });
+    const playlistId = String(req.headers['x-playlist'] || '');
+    const t = await indexFile(dest, { playlistId });
     return send(res, 200, t);
   }
 
@@ -629,28 +660,6 @@ async function api(req, res, url, session) {
       return send(res, 200, pl);
     }
     if (m === 'DELETE') { delete db.playlists[pl.id]; saveDb(); return send(res, 200, { ok: true }); }
-  }
-
-  // ---- categories
-  if (p === '/api/categories' && m === 'POST') {
-    const b = await readBody(req);
-    const name = str(b.name, 60);
-    if (!name) throw new HttpError(400, 'Name required');
-    let id = slug(name);
-    while (db.categories.some((c) => c.id === id)) id += '-' + newId().slice(0, 3);
-    db.categories.push({ id, name }); saveDb();
-    return send(res, 200, { id, name });
-  }
-  if ((match = p.match(/^\/api\/categories\/([\w-]+)$/))) {
-    const c = db.categories.find((x) => x.id === match[1]);
-    if (!c) throw new HttpError(404, 'Category not found');
-    if (m === 'PATCH') { const b = await readBody(req); if (str(b.name, 60)) c.name = str(b.name, 60); saveDb(); return send(res, 200, c); }
-    if (m === 'DELETE') {
-      if (c.id === 'uncategorized') throw new HttpError(400, 'Uncategorized cannot be deleted');
-      for (const t of Object.values(db.tracks)) if (t.category === c.id) t.category = 'uncategorized';
-      db.categories = db.categories.filter((x) => x !== c); saveDb();
-      return send(res, 200, { ok: true });
-    }
   }
 
   // ---- tags (rename / delete, including nested children)

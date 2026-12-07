@@ -2,7 +2,7 @@
   "name": "melodic",
   "version": "1.0.0",
   "private": true,
-  "description": "Self-hosted music library: playlists, categories, tags, graph view, guest links and listen-along",
+  "description": "Self-hosted music library: playlists, tags, graph view, guest links and listen-along",
   "main": "server.js",
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=22" }

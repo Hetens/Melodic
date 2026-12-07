@@ -20,10 +20,11 @@ No music is included. Add your own files: music you made, bought, or that's unde
 
 - **Your files only**: drop audio into the `library/` folder (picked up within 10 minutes, or *Rescan*), or upload
   from any device on the **Add songs** page. MP3, M4A/AAC, FLAC, WAV, OGG and Opus; cover art and tags are read from the files.
-- **Organize**: categories, playlists (drag to reorder on desktop), and Obsidian-style nested tags like
-  `genre/hip-hop/trap` (clicking `#genre` includes everything under it). Select mode for bulk changes.
-- **Search**: free text, `#tag`, `cat:on-repeat`, combinable (`#mood/chill indie`).
-- **Graph view**: songs, tags, playlists and categories as a force-directed graph. Tap a song to play it.
+- **Organize**: playlists (drag to reorder on desktop; songs in none show under Uncategorized), and Obsidian-style nested tags like
+  `genre/hip-hop/trap` (clicking `#genre` includes everything under it). Songs inherit their playlists' tags, and a plain
+  tag like `#metal` merges into the one sub-tag ending in the same name (`#genre/metal`). Select mode for bulk changes.
+- **Search**: free text, `#tag`, `in:on-repeat` (playlist), combinable (`#mood/chill indie`).
+- **Graph view**: songs, tags and playlists as a force-directed graph. Tap a song to play it.
 - **Queue**: *Play next* / *Add to queue*; queued songs play right after the current one, then the list carries on.
 - **Wrapped**: minutes listened, top songs/artists/tags, listening clock, streaks, per month / year / all time, plus a
   tap-through story. Only seconds that actually played count.
@@ -48,7 +49,7 @@ docker compose logs -f         # logs
 docker compose up -d --build   # update after code changes
 ```
 
-- `library/`: your music. `data/`: database (categories, tags, playlists), password hash, sessions, cover cache,
+- `library/`: your music. `data/`: database (tags, playlists), password hash, sessions, cover cache,
   stats. Back up `data/`.
 - Without Docker: `cd app && MUSIC_DIR=../library DATA_DIR=../data node server.js` (needs Node 22+ and ffmpeg on PATH).
 
