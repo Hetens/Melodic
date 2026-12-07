@@ -1,6 +1,6 @@
 'use strict';
 // Self-hosted music server: library, playlists, Obsidian-style tags,
-// range streaming, uploads from your own files, guest links, and a now-playing feed for Discord.
+// range streaming, uploads from your own files, and guest links.
 // Zero npm dependencies — Node >= 22 built-ins only.
 
 const http = require('node:http');
@@ -132,8 +132,6 @@ if (!auth) {
 }
 const sessions = loadJson('sessions.json', {}); // sha256(token) -> {created, seen, ua}
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-let bridge = loadJson('bridge.json', null);
-if (!bridge) { bridge = { token: crypto.randomBytes(24).toString('base64url') }; writeNow('bridge.json', bridge); }
 
 function parseCookies(req) {
   const out = {};
@@ -393,9 +391,8 @@ function scan() {
   return scanning;
 }
 
-// ---------------------------------------------------------------- now playing / presence
+// ---------------------------------------------------------------- now playing
 let nowPlaying = null; // {trackId, position, paused, at, device}
-let bridgeSeen = 0;
 function presence() {
   const np = nowPlaying;
   const t = np && db.tracks[np.trackId];
@@ -560,7 +557,7 @@ async function api(req, res, url, session) {
   if (p === '/api/status' && m === 'GET') {
     return send(res, 200, {
       tracks: Object.keys(db.tracks).length, lastScan, scanning: !!scanning,
-      bridgeSeen, presence: presence(),
+      presence: presence(),
     });
   }
 
@@ -787,15 +784,6 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/healthz') return send(res, 200, { ok: true });
-
-    // Discord bridge feed (bearer token, no cookie)
-    if (p === '/api/presence' && req.method === 'GET') {
-      const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      const a = Buffer.from(tok), b = Buffer.from(bridge.token);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return send(res, 401, { error: 'Unauthorized' });
-      bridgeSeen = Date.now();
-      return send(res, 200, presence());
-    }
 
     // CSRF guard: every state-changing request must carry our custom header (forces CORS preflight cross-site)
     if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-requested-with'] !== 'music') {

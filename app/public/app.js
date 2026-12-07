@@ -923,11 +923,9 @@
   function settingsView() {
     const status = h('dl', { class: 'kv' }, h('dt', null, 'Loading…'));
     api('GET', '/api/status').then((s) => {
-      const ago = s.bridgeSeen ? Math.round((Date.now() - s.bridgeSeen) / 1000) : null;
       status.replaceChildren(
         h('dt', null, 'Songs'), h('dd', null, s.tracks),
         h('dt', null, 'Last scan'), h('dd', null, s.lastScan.at ? new Date(s.lastScan.at).toLocaleString() : '—'),
-        h('dt', null, 'Discord status'), h('dd', null, ago == null ? 'Bridge not running' : ago < 30 ? 'Connected' : `Last seen ${ago}s ago`),
         h('dt', null, 'Now playing'), h('dd', null, s.presence.playing ? `${s.presence.title} — ${s.presence.artist}` : 'Nothing'));
     }).catch(() => {});
 
@@ -1187,7 +1185,7 @@
     if (S.view.type === 'queue') renderView();
   }
 
-  // ---- reporting to server (powers the Discord status) + persistence
+  // ---- reporting to server (now playing, listen-along) + persistence
   // A position reported at the instant playback starts is ~0.1 s early (audio output is still spinning up),
   // so send a "settled" report shortly after any start/seek. Report more often while a friend follows us.
   let lastReport = 0, settleTimer = 0;

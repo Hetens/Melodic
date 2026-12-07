@@ -29,7 +29,6 @@ No music is included. Add your own files: music you made, bought, or that's unde
 - **Wrapped**: minutes listened, top songs/artists/tags, listening clock, streaks, per month / year / all time, plus a
   tap-through story. Only seconds that actually played count.
 - **Lock-screen controls** (Media Session API) and **Add to Home Screen** support on iPhone and Android.
-- **Discord status** (optional): "Listening to …" on your Discord profile, via a small bridge script.
 - Zero npm dependencies: Node 22+ built-ins only, plus ffmpeg.
 
 ## Quick start
@@ -78,14 +77,6 @@ tailscale funnel --bg --https=8443 http://127.0.0.1:8091   # guest links, public
 ```
 
 Then set `GUEST_BASE_URL` in `docker-compose.yml` to `https://<your-machine>.<your-tailnet>.ts.net:8443`.
-
-## Discord "Listening to …" (optional)
-
-Runs on the same computer as the Discord desktop app (Docker can't reach Discord's local pipe):
-
-1. https://discord.com/developers/applications → New Application → name it what you want shown (e.g. "Music").
-2. Copy `discord-bridge/config.example.json` to `config.json` and paste the **Application ID**.
-3. `node discord-bridge/bridge.js` (on Windows, `start-bridge-hidden.vbs` runs it without a window).
 
 ## Security
 
